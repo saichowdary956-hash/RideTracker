@@ -42,6 +42,46 @@ CATEGORY_COLUMNS = {
 CATEGORY_ORDER = ["Weather", "Roadtype", "Lighting", "Traffic", "Speed"]
 
 
+
+def normalize(value):
+    return re.sub(r"[^a-z0-9]+", "", str(value or "").lower())
+
+
+CATEGORY_ALIASES = {
+    "weather": "Weather", "roadtype": "Roadtype", "road": "Roadtype",
+    "lighting": "Lighting", "traffic": "Traffic", "speed": "Speed",
+}
+CATEGORY_LOOKUP = {
+    group: {normalize(source): dest for source, dest in columns.items()}
+    for group, columns in CATEGORY_COLUMNS.items()
+}
+# Common Data Logger naming variants.
+CATEGORY_LOOKUP["Roadtype"].update({
+    "construction": "Construction Site", "constructionzone": "Construction Site",
+    "cityintensetraffic": "City (intense traffic)",
+})
+CATEGORY_LOOKUP["Speed"].update({
+    "318": "03_18 mph", "1837": "18_37 mph", "3755": "37_55 mph",
+    "5580": "55_80 mph", "80155": "81_155 mph",
+})
+
+
+def parse_duration(value):
+    """Return Excel day fraction; None for absent/unparseable values."""
+    value = str(value or "").strip()
+    if not value:
+        return None
+    parts = value.split(":")
+    if len(parts) == 3 and all(p.isdigit() for p in parts):
+        h, m, sec = map(int, parts)
+        if m < 60 and sec < 60:
+            return (h * 3600 + m * 60 + sec) / 86400
+    if len(parts) == 2 and all(p.isdigit() for p in parts):
+        m, sec = map(int, parts)
+        if sec < 60:
+            return (m * 60 + sec) / 86400
+    return None
+
 def duration_to_excel(value: str) -> float:
     """Convert HH:MM:SS or H:MM:SS to an Excel day fraction."""
     value = (value or "").strip()
@@ -69,32 +109,38 @@ def read_csv_report(path: Path) -> dict[str, Any]:
     # Drive ID is optional. A row without one can still be imported.
     drive_id = metadata.get("drive id", "").strip()
 
-    # Category breakdown is optional. Process only category columns present.
-    header_idx = next(
-        (i for i, row in enumerate(rows)
-         if row and row[0].strip().lower() == "category"),
-        None,
-    )
-    category_positions: dict[str, int] = {}
+    # Data Logger CSV layout: each category occupies three cells:
+    # category header, condition name, elapsed duration. The export also
+    # prefixes each row with an empty cell, so offsets must be inferred.
+    # Accept category headings anywhere in the header row.
+    header_idx = next((i for i, row in enumerate(rows)
+                       if any(normalize(cell) in CATEGORY_ALIASES
+                              for cell in row)), None)
+    category_positions = {}
     if header_idx is not None:
         for idx, cell in enumerate(rows[header_idx]):
-            label = cell.strip()
-            if label in CATEGORY_ORDER:
-                category_positions[label] = idx
+            group = CATEGORY_ALIASES.get(normalize(cell))
+            if group:
+                category_positions[group] = idx
 
-    durations: dict[str, float] = {}
+    durations = {}
     if header_idx is not None:
         for row in rows[header_idx + 1:]:
-            for category, start_idx in category_positions.items():
-                if start_idx + 1 >= len(row):
-                    continue
-                condition = row[start_idx].strip()
-                duration = row[start_idx + 1].strip()
-                target = CATEGORY_COLUMNS.get(category, {}).get(condition)
-                if target and duration:
-                    durations[target] = (
-                        durations.get(target, 0.0) + duration_to_excel(duration)
-                    )
+            for group, pos in category_positions.items():
+                # Most exports have a blank/category marker in pos, then
+                # condition at pos+1 and duration at pos+2. Some exports
+                # place the condition directly in pos instead.
+                options = ((pos + 1, pos + 2), (pos, pos + 1))
+                for condition_idx, duration_idx in options:
+                    if duration_idx >= len(row):
+                        continue
+                    target = CATEGORY_LOOKUP[group].get(normalize(row[condition_idx]))
+                    if not target or not row[duration_idx].strip():
+                        continue
+                    elapsed = parse_duration(row[duration_idx])
+                    if elapsed is not None:
+                        durations[target] = durations.get(target, 0) + elapsed
+                    break
 
     raw_date = metadata.get("date", "")
     parsed_date = None
@@ -113,7 +159,7 @@ def read_csv_report(path: Path) -> dict[str, Any]:
         "rsu_no": metadata.get("rsu no", ""),
         "rsu_storage": metadata.get("rsu storage", "").replace("%", "").strip(),
         "drive_id": drive_id,
-        "session_time": duration_to_excel(metadata.get("overall session time", "")),
+        "session_time": parse_duration(metadata.get("overall session time", "")),
         "comments": metadata.get("comments", ""),
         "durations": durations,
         "source_file": path.name,
@@ -127,7 +173,7 @@ def read_csv_report(path: Path) -> dict[str, Any]:
     )
     has_data = (
         has_metadata or report["date"] is not None
-        or report["session_time"] > 0 or bool(durations)
+        or report["session_time"] is not None or bool(durations)
     )
     if not has_data:
         raise ValueError(
@@ -189,11 +235,12 @@ def sync_one(csv_path: Path, workbook_path: Path,
     put("Vehicle", report["vehicle"] or None)
     put("Drive ID", report["drive_id"] or None)
     put("RSU Number", report["rsu_no"] or None)
-    put(
-        "RSU Storage %",
-        float(report["rsu_storage"]) if report["rsu_storage"] else None,
-    )
-    put("Drive cycle minutes", report["session_time"] or None)
+    try:
+        storage_value = float(report["rsu_storage"]) if report["rsu_storage"] else None
+    except ValueError:
+        storage_value = report["rsu_storage"] or None
+    put("RSU Storage %", storage_value)
+    put("Drive cycle minutes", report["session_time"])
     put("Comments", report["comments"] or None)
 
     for col_name, seconds_as_days in report["durations"].items():
