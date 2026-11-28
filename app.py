@@ -47,7 +47,7 @@ def health():
 def process_csvs():
     uploads = [
         item for item in request.files.getlist("files")
-        if item and item.filename and item.filename.lower().endswith(".csv")
+      if item and item.filename and item.filename.lower().endswith(".csv")
     ]
     if not uploads:
         return "Please select at least one CSV file.", 400
@@ -88,7 +88,7 @@ def process_csvs():
     for name, status, detail in results:
         report_ws.append([name, status, detail])
     report_ws.freeze_panes = "A2"
-    report_ws.auto_filter.ref = report_ws.dimensions
+  report_ws.auto_filter.ref = report_ws.dimensions
     for cell in report_ws[1]:
         cell.font = Font(bold=True, color="FFFFFF")
         cell.fill = PatternFill("solid", fgColor="175CD3")
@@ -111,3 +111,76 @@ def process_csvs():
 
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=int(os.environ.get("PORT", "10000")))
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+        
