@@ -20,13 +20,14 @@ SOURCE_WORKBOOK = BASE_DIR / "Daily_tracker.xlsx"
 
 
 # =====================================================
-# MINIMAL FRONT END
+# FRONT END
 # =====================================================
 
 PAGE = """<!doctype html>
 <html lang="en">
 
 <head>
+
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 
@@ -138,6 +139,7 @@ button:disabled {
 }
 
 </style>
+
 </head>
 
 <body>
@@ -149,6 +151,7 @@ button:disabled {
 <h1>RideReport Tracker</h1>
 
 <form
+    id="upload-form"
     method="post"
     action="/process"
     enctype="multipart/form-data"
@@ -181,7 +184,10 @@ Export &amp; Download Excel
 
 </main>
 
+
 <script>
+
+const form = document.getElementById("upload-form");
 
 const fileInput = document.getElementById("files");
 
@@ -189,25 +195,59 @@ const uploadLabel = document.getElementById("upload-label");
 
 const submitButton = document.getElementById("submit-button");
 
+let isProcessing = false;
+
+
+// =====================================================
+// CSV FILE SELECTION
+// =====================================================
 
 fileInput.addEventListener("change", function() {
 
     const count = this.files.length;
 
     if (count === 1) {
+
         uploadLabel.textContent = this.files[0].name;
+
     }
     else if (count > 1) {
+
         uploadLabel.textContent = count + " CSV files selected";
+
     }
     else {
+
         uploadLabel.textContent = "＋ Upload CSV";
+
     }
 
 });
 
 
-document.querySelector("form").addEventListener("submit", function() {
+// =====================================================
+// PROCESSING BUTTON
+// =====================================================
+
+form.addEventListener("submit", function(event) {
+
+    if (isProcessing) {
+
+        event.preventDefault();
+
+        return;
+
+    }
+
+    if (!fileInput.files.length) {
+
+        event.preventDefault();
+
+        return;
+
+    }
+
+    isProcessing = true;
 
     submitButton.disabled = true;
 
@@ -215,9 +255,35 @@ document.querySelector("form").addEventListener("submit", function() {
 
 });
 
+
+// =====================================================
+// RESET BUTTON WHEN USER RETURNS TO PAGE
+// =====================================================
+
+function resetInterface() {
+
+    isProcessing = false;
+
+    submitButton.disabled = false;
+
+    submitButton.textContent = "Export & Download Excel";
+
+    fileInput.value = "";
+
+    uploadLabel.textContent = "＋ Upload CSV";
+
+}
+
+window.addEventListener("pageshow", function() {
+
+    resetInterface();
+
+});
+
 </script>
 
 </body>
+
 </html>
 """
 
@@ -272,7 +338,9 @@ def process_csvs():
         return "Daily_tracker.xlsx is missing from the deployed repository.", 500
 
 
-    # Create temporary processing directory
+    # =================================================
+    # CREATE TEMPORARY WORKBOOK
+    # =================================================
 
     work_dir = Path(tempfile.mkdtemp(prefix="ridetracker_"))
 
@@ -300,19 +368,21 @@ def process_csvs():
 
 
     # =================================================
-    # PROCESS UPLOADED CSV FILES
+    # PROCESS CSV FILES
     # =================================================
 
     results = []
 
     imported = 0
 
-
     for index, uploaded in enumerate(uploads):
 
         safe_name = (
+
             secure_filename(uploaded.filename)
+
             or f"upload_{index + 1}.csv"
+
         )
 
         csv_path = work_dir / f"{index:04d}_{safe_name}"
@@ -355,14 +425,16 @@ def process_csvs():
         return (
 
             f"<h2>No files were imported</h2>"
+
             f"<p>{lines}</p>"
+
             f"<p><a href='/'>Back</a></p>"
 
         ), 400
 
 
     # =================================================
-    # ADD IMPORT STATUS WORKSHEET
+    # CREATE IMPORT STATUS SHEET
     # =================================================
 
     wb = load_workbook(workbook_copy)
@@ -375,18 +447,26 @@ def process_csvs():
     report_ws = wb.create_sheet("Import Status")
 
     report_ws.append([
+
         "File Name",
+
         "Status",
+
         "Details"
+
     ])
 
 
     for name, status, detail in results:
 
         report_ws.append([
+
             name,
+
             status,
+
             detail
+
         ])
 
 
@@ -395,26 +475,34 @@ def process_csvs():
     report_ws.auto_filter.ref = report_ws.dimensions
 
 
-    # Format headers
+    # =================================================
+    # FORMAT IMPORT STATUS SHEET
+    # =================================================
 
     for cell in report_ws[1]:
 
         cell.font = Font(
+
             bold=True,
+
             color="FFFFFF"
+
         )
 
         cell.fill = PatternFill(
+
             "solid",
+
             fgColor="175CD3"
+
         )
 
         cell.alignment = Alignment(
+
             horizontal="center"
+
         )
 
-
-    # Set column widths
 
     report_ws.column_dimensions["A"].width = 42
 
@@ -428,13 +516,16 @@ def process_csvs():
         for cell in row:
 
             cell.alignment = Alignment(
+
                 vertical="top",
+
                 wrap_text=True
+
             )
 
 
     # =================================================
-    # SAVE UPDATED EXCEL WORKBOOK
+    # SAVE EXCEL WORKBOOK
     # =================================================
 
     output_path = work_dir / "RideTracker_Updated.xlsx"
@@ -443,7 +534,7 @@ def process_csvs():
 
 
     # =================================================
-    # DOWNLOAD EXCEL
+    # SEND EXCEL DOWNLOAD
     # =================================================
 
     response = send_file(
@@ -465,8 +556,11 @@ def process_csvs():
     response.call_on_close(
 
         lambda: shutil.rmtree(
+
             work_dir,
+
             ignore_errors=True
+
         )
 
     )
@@ -482,7 +576,9 @@ def process_csvs():
 if __name__ == "__main__":
 
     app.run(
-        host="0.0.0.0",
-        port=int(os.environ.get("PORT", "10000"))
-    )
 
+        host="0.0.0.0",
+
+        port=int(os.environ.get("PORT", "10000"))
+
+    )
