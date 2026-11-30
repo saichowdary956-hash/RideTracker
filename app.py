@@ -6,8 +6,10 @@ from pathlib import Path
 
 from flask import Flask, request, send_file, render_template_string
 from werkzeug.utils import secure_filename
+
 from openpyxl import load_workbook
 from openpyxl.styles import Font, PatternFill, Alignment
+from openpyxl.utils import get_column_letter
 
 from datalog_csvsync import sync_one
 
@@ -27,7 +29,6 @@ PAGE = """<!doctype html>
 <html lang="en">
 
 <head>
-
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 
@@ -139,7 +140,6 @@ button:disabled {
 }
 
 </style>
-
 </head>
 
 <body>
@@ -199,7 +199,7 @@ let isProcessing = false;
 
 
 // =====================================================
-// CSV FILE SELECTION
+// UPDATE SELECTED CSV FILES
 // =====================================================
 
 fileInput.addEventListener("change", function() {
@@ -210,13 +210,12 @@ fileInput.addEventListener("change", function() {
 
         uploadLabel.textContent = this.files[0].name;
 
-    }
-    else if (count > 1) {
+    } else if (count > 1) {
 
-        uploadLabel.textContent = count + " CSV files selected";
+        uploadLabel.textContent =
+            count + " CSV files selected";
 
-    }
-    else {
+    } else {
 
         uploadLabel.textContent = "＋ Upload CSV";
 
@@ -226,38 +225,35 @@ fileInput.addEventListener("change", function() {
 
 
 // =====================================================
-// PROCESSING BUTTON
+// GENERATE CURRENT LOCAL DATE AND TIME
 // =====================================================
 
-form.addEventListener("submit", function(event) {
+function generateFilename() {
 
-    if (isProcessing) {
+    const now = new Date();
 
-        event.preventDefault();
+    const pad = (number) =>
+        String(number).padStart(2, "0");
 
-        return;
+    const year = now.getFullYear();
 
-    }
+    const month = pad(now.getMonth() + 1);
 
-    if (!fileInput.files.length) {
+    const day = pad(now.getDate());
 
-        event.preventDefault();
+    const hours = pad(now.getHours());
 
-        return;
+    const minutes = pad(now.getMinutes());
 
-    }
+    const seconds = pad(now.getSeconds());
 
-    isProcessing = true;
+    return `RideReport_${year}-${month}-${day}_${hours}-${minutes}-${seconds}.xlsx`;
 
-    submitButton.disabled = true;
-
-    submitButton.textContent = "Processing...";
-
-});
+}
 
 
 // =====================================================
-// RESET BUTTON WHEN USER RETURNS TO PAGE
+// RESET INTERFACE
 // =====================================================
 
 function resetInterface() {
@@ -266,7 +262,8 @@ function resetInterface() {
 
     submitButton.disabled = false;
 
-    submitButton.textContent = "Export & Download Excel";
+    submitButton.textContent =
+        "Export & Download Excel";
 
     fileInput.value = "";
 
@@ -274,18 +271,189 @@ function resetInterface() {
 
 }
 
-window.addEventListener("pageshow", function() {
 
-    resetInterface();
+// =====================================================
+// CSV PROCESSING AND DOWNLOAD WITHOUT PAGE REFRESH
+// =====================================================
+
+form.addEventListener("submit", async function(event) {
+
+    event.preventDefault();
+
+    if (isProcessing) {
+        return;
+    }
+
+    if (!fileInput.files.length) {
+        return;
+    }
+
+    isProcessing = true;
+
+    submitButton.disabled = true;
+
+    submitButton.textContent = "Processing...";
+
+
+    try {
+
+        // Prepare uploaded CSV files
+
+        const formData = new FormData(form);
+
+
+        // Send CSV files to Flask backend
+
+        const response = await fetch(form.action, {
+
+            method: "POST",
+
+            body: formData
+
+        });
+
+
+        // Handle backend errors
+
+        if (!response.ok) {
+
+            const errorMessage = await response.text();
+
+            throw new Error(
+                errorMessage || "Excel processing failed."
+            );
+
+        }
+
+
+        // Receive generated Excel workbook
+
+        const blob = await response.blob();
+
+        if (!blob.size) {
+
+            throw new Error("Downloaded Excel file is empty.");
+
+        }
+
+
+        // Generate filename using browser's current local time
+
+        const filename = generateFilename();
+
+
+        // Create downloadable Excel file
+
+        const downloadUrl = URL.createObjectURL(blob);
+
+        const downloadLink = document.createElement("a");
+
+        downloadLink.href = downloadUrl;
+
+        downloadLink.download = filename;
+
+        document.body.appendChild(downloadLink);
+
+        downloadLink.click();
+
+        downloadLink.remove();
+
+
+        // Release temporary browser memory
+
+        setTimeout(() => {
+
+            URL.revokeObjectURL(downloadUrl);
+
+        }, 30000);
+
+
+    } catch (error) {
+
+        console.error("Excel Export Error:", error);
+
+        alert(
+            "Excel download failed: " + error.message
+        );
+
+    } finally {
+
+        // Automatically reset after download is initiated
+
+        resetInterface();
+
+    }
 
 });
 
 </script>
 
 </body>
-
 </html>
 """
+
+
+# =====================================================
+# WORKBOOK CLEANUP AND FORMATTING
+# =====================================================
+
+def clean_workbook(workbook_path):
+
+    wb = load_workbook(workbook_path)
+
+
+    # Remove instruction worksheets
+
+    for sheet_name in list(wb.sheetnames):
+
+        if sheet_name.strip().lower() in (
+            "instructions",
+            "instruction"
+        ):
+
+            del wb[sheet_name]
+
+
+    # Match Driver column width with Annotator column width
+
+    if "DailyTracker" in wb.sheetnames:
+
+        ws = wb["DailyTracker"]
+
+        headers = {
+
+            str(cell.value).strip(): cell.column
+
+            for cell in ws[1]
+
+            if cell.value is not None
+
+        }
+
+
+        driver_col = headers.get("Driver")
+
+        annotator_col = headers.get("Annotator")
+
+
+        if driver_col and annotator_col:
+
+            driver_letter = get_column_letter(driver_col)
+
+            annotator_letter = get_column_letter(annotator_col)
+
+            annotator_width = (
+                ws.column_dimensions[annotator_letter].width
+            )
+
+            ws.column_dimensions[driver_letter].width = (
+                annotator_width or 16
+            )
+
+
+    wb.save(workbook_path)
+
+    wb.close()
 
 
 # =====================================================
@@ -306,8 +474,11 @@ def home():
 def health():
 
     return {
+
         "status": "ok",
-        "app": "RideTracker"
+
+        "app": "RideReport Tracker"
+
     }
 
 
@@ -320,13 +491,16 @@ def process_csvs():
 
     uploads = [
 
-        item for item in request.files.getlist("files")
+        item
+
+        for item in request.files.getlist("files")
 
         if item
         and item.filename
         and item.filename.lower().endswith(".csv")
 
     ]
+
 
     if not uploads:
 
@@ -335,45 +509,48 @@ def process_csvs():
 
     if not SOURCE_WORKBOOK.is_file():
 
-        return "Daily_tracker.xlsx is missing from the deployed repository.", 500
+        return (
+            "Daily_tracker.xlsx is missing from the repository.",
+            500
+        )
 
 
     # =================================================
-    # CREATE TEMPORARY WORKBOOK
+    # CREATE TEMPORARY WORKING DIRECTORY
     # =================================================
 
-    work_dir = Path(tempfile.mkdtemp(prefix="ridetracker_"))
+    work_dir = Path(
+
+        tempfile.mkdtemp(prefix="ridereport_")
+
+    )
 
     workbook_copy = work_dir / "Daily_tracker.xlsx"
 
-    shutil.copy2(SOURCE_WORKBOOK, workbook_copy)
+    shutil.copy2(
+
+        SOURCE_WORKBOOK,
+
+        workbook_copy
+
+    )
 
 
     # =================================================
-    # REMOVE INSTRUCTIONS SHEETS
+    # CLEAN ORIGINAL TEMPLATE COPY
     # =================================================
 
-    wb = load_workbook(workbook_copy)
-
-    for sheet_name in list(wb.sheetnames):
-
-        if sheet_name.strip().lower() in (
-            "instructions",
-            "instruction"
-        ):
-
-            del wb[sheet_name]
-
-    wb.save(workbook_copy)
+    clean_workbook(workbook_copy)
 
 
     # =================================================
-    # PROCESS CSV FILES
+    # PROCESS ALL CSV FILES
     # =================================================
 
     results = []
 
     imported = 0
+
 
     for index, uploaded in enumerate(uploads):
 
@@ -385,34 +562,64 @@ def process_csvs():
 
         )
 
+
         csv_path = work_dir / f"{index:04d}_{safe_name}"
+
 
         uploaded.save(csv_path)
 
+
         try:
 
-            message = sync_one(csv_path, workbook_copy)
+            message = sync_one(
 
-            results.append(
-                (safe_name, "IMPORTED", message)
+                csv_path,
+
+                workbook_copy
+
             )
+
+
+            results.append((
+
+                safe_name,
+
+                "IMPORTED",
+
+                message
+
+            ))
 
             imported += 1
 
+
         except Exception as exc:
 
-            results.append(
-                (safe_name, "FAILED", str(exc))
-            )
+            results.append((
+
+                safe_name,
+
+                "FAILED",
+
+                str(exc)
+
+            ))
 
 
     # =================================================
-    # HANDLE PROCESSING ERRORS
+    # HANDLE PROCESSING FAILURES
     # =================================================
 
     if imported == 0:
 
-        shutil.rmtree(work_dir, ignore_errors=True)
+        shutil.rmtree(
+
+            work_dir,
+
+            ignore_errors=True
+
+        )
+
 
         lines = "<br>".join(
 
@@ -421,6 +628,7 @@ def process_csvs():
             for name, status, detail in results
 
         )
+
 
         return (
 
@@ -434,10 +642,30 @@ def process_csvs():
 
 
     # =================================================
-    # CREATE IMPORT STATUS SHEET
+    # LOAD FINAL WORKBOOK
     # =================================================
 
     wb = load_workbook(workbook_copy)
+
+
+    # Remove any instruction sheet again for safety
+
+    for sheet_name in list(wb.sheetnames):
+
+        if sheet_name.strip().lower() in (
+
+            "instructions",
+
+            "instruction"
+
+        ):
+
+            del wb[sheet_name]
+
+
+    # =================================================
+    # CREATE IMPORT STATUS WORKSHEET
+    # =================================================
 
     if "Import Status" in wb.sheetnames:
 
@@ -445,6 +673,7 @@ def process_csvs():
 
 
     report_ws = wb.create_sheet("Import Status")
+
 
     report_ws.append([
 
@@ -476,7 +705,7 @@ def process_csvs():
 
 
     # =================================================
-    # FORMAT IMPORT STATUS SHEET
+    # FORMAT IMPORT STATUS
     # =================================================
 
     for cell in report_ws[1]:
@@ -525,16 +754,19 @@ def process_csvs():
 
 
     # =================================================
-    # SAVE EXCEL WORKBOOK
+    # SAVE FINAL EXCEL WORKBOOK
     # =================================================
 
-    output_path = work_dir / "RideTracker_Updated.xlsx"
+    output_path = work_dir / "RideReport.xlsx"
+
 
     wb.save(output_path)
 
+    wb.close()
+
 
     # =================================================
-    # SEND EXCEL DOWNLOAD
+    # SEND EXCEL FILE TO BROWSER
     # =================================================
 
     response = send_file(
@@ -543,14 +775,20 @@ def process_csvs():
 
         as_attachment=True,
 
-        download_name="RideTracker_Updated.xlsx",
+        download_name="RideReport.xlsx",
 
         mimetype=(
+
             "application/vnd.openxmlformats-officedocument."
+
             "spreadsheetml.sheet"
+
         )
 
     )
+
+
+    response.headers["Cache-Control"] = "no-store"
 
 
     response.call_on_close(
